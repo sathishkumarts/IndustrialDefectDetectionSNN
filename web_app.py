@@ -3,6 +3,7 @@ import torch
 import clip
 from PIL import Image
 import numpy as np
+from snn.lif import LIFNeuron
 
 # ====== SETUP ======
 device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -43,52 +44,73 @@ with torch.no_grad():
 
 print("✅ Model & prompts loaded!")
 
+# Persistent SNN decision neuron (we will reset per image to avoid cross-upload state)
+decision_neuron = LIFNeuron(threshold=1.5, decay=0.95)
+
 # ====== FIXED DETECTION FUNCTION ======
 def detect_anomaly(image_input):
+    """Run a single-image inference using global CLIP embeddings and an SNN gate.
+
+    Notes:
+    - Uses global CLIP image embedding only (CLIP does not reliably provide
+      patch-level localization for defects).
+    - Maps similarity difference through a sigmoid to produce a stable [0,1]
+      anomaly score.
+    - Resets the LIF decision neuron per image to avoid cross-upload state.
+    - Heatmap/localization is intentionally omitted for GOOD images to avoid
+      misleading noisy visualizations.
+    """
     if image_input is None:
         return "<div style='color:red;font-size:20px'>❌ Please upload an image</div>"
-    
-    # Convert to PIL
+
+    # Convert to PIL and preprocess
     if isinstance(image_input, np.ndarray):
         image = Image.fromarray(image_input.astype('uint8')).convert("RGB")
     else:
         image = image_input.convert("RGB")
-    
-    # Process image
+
     image_tensor = preprocess(image).unsqueeze(0).to(device)
-    
-    # Extract features
+
+    # Extract global features
     with torch.no_grad():
         image_features = model.encode_image(image_tensor)
-        image_features /= image_features.norm(dim=-1, keepdim=True)
-    
-    # Pool if multi-dimensional (ViT-L/14 case)
-    if image_features.dim() > 2:
-        image_features = image_features.mean(dim=1)  # (1, D)
+        image_features = image_features / image_features.norm(dim=-1, keepdim=True)
 
-    # Compute similarity to each prompt and average
-    # image_features: (1, D), normal_feats/defect_feats: (N, D)
-    sim_normal_all = image_features @ normal_feats.T       # (1, N_normal)
-    sim_defect_all = image_features @ defect_feats.T       # (1, N_defect)
+    # Ensure global vector shape (1, D)
+    if image_features.dim() > 2:
+        image_features = image_features.mean(dim=1)
+
+    # Global-only similarity scoring
+    with torch.no_grad():
+        sim_normal_all = image_features @ normal_feats.T
+        sim_defect_all = image_features @ defect_feats.T
 
     sim_normal = sim_normal_all.mean().item()
     sim_defect = sim_defect_all.mean().item()
 
-    # Anomaly score: how much closer to defect than normal
+    # Stable anomaly score (sigmoid of similarity difference)
     raw_score = sim_defect - sim_normal
-    # Map to [0,1] range (roughly)
-    anomaly_score = max(0.0, min(1.0, (raw_score + 1.0) / 2.0))
+    anomaly_score = float(torch.sigmoid(torch.tensor(raw_score)).item())
 
-    # Stricter threshold for MVTec-style defects
-    threshold = 0.3  # lower threshold → more images flagged as DEFECT
+    # SNN decision: reset per image to avoid accumulation across uploads
+    decision_neuron.reset()
+    spike = decision_neuron.step(anomaly_score)
 
-    if anomaly_score > threshold:
+    if spike == 1:
         decision = f"🚨 DEFECT ({anomaly_score:.0%})"
         color = "#ff4444"
     else:
         decision = f"✅ GOOD ({(1-anomaly_score):.0%})"
         color = "#44ff44"
-    
+
+    # Only show localization guidance when SNN fired (defect); otherwise hide
+    # heatmap to avoid showing noisy red dots for GOOD examples.
+    heatmap_note = (
+        "🔎 No defect regions shown — CLIP does not localize reliably."
+        if spike == 0
+        else "📍 Defect detected — CLIP highlights regions least similar to normal prompts."
+    )
+
     return f"""
     <div style="background:{color};color:white;padding:25px;border-radius:15px;
                 text-align:center;font-size:22px;font-weight:bold">
@@ -99,6 +121,9 @@ def detect_anomaly(image_input):
             <strong>📊 Anomaly Score:</strong> {anomaly_score:.1%}<br>
             <strong>✅ Normal Match:</strong> {sim_normal:.3f}<br>
             <strong>❌ Defect Match:</strong> {sim_defect:.3f}
+        </div>
+        <div style="margin-top:12px;font-size:14px;color:rgba(0,0,0,0.8);background:rgba(255,255,255,0.9);padding:10px;border-radius:8px">
+            {heatmap_note}
         </div>
     </div>
     """
