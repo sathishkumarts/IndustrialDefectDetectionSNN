@@ -1,147 +1,138 @@
-# AnomalyCLIP (Train once and test other)
-> [**ICLR 24**] [**AnomalyCLIP: Object-agnostic Prompt Learning for Zero-shot Anomaly Detection**](https://arxiv.org/pdf/2310.18961.pdf)
->
-> by [Qihang Zhou*](), [Guansong Pang*](https://www.guansongpang.com/),  [Yu Tian](https://yutianyt.com/), [Shibo He](https://scholar.google.com/citations?hl=zh-CN&user=5GOcb4gAAAAJ&view_op=list_works&sortby=pubdate), [Jiming Chen](https://scholar.google.com/citations?user=zK9tvo8AAAAJ&hl=zh-CN).
+# Industrial Defect Detection Using Spiking Neural Network–Based Decision System
+
+## 📌 Project Type
+
+Final Year Project – Computer Science and Engineering  
+Author: **Akshaya J**
+
+---
+
+## 🏭 Project Overview
+
+This project presents an intelligent industrial defect detection system that combines deep visual feature analysis with a Spiking Neural Network (SNN)–based decision layer.  
+The goal is to accurately identify defective products in real-world industrial environments while minimizing false alarms, a common limitation of traditional vision-based inspection systems.  
+
+The system is trained and evaluated on the **MVTec Industrial Defect Detection Dataset**, which contains images of industrial objects with various defect types as well as normal samples.  
+The main innovation is the use of an SNN as the final decision maker, making the system more robust, biologically inspired, and suitable for deployment in smart factories.  
+
+---
+
+## 🧠 Why Spiking Neural Networks (SNN)?
+
+Spiking Neural Networks are third-generation neural networks inspired by the way the human brain processes information using discrete spikes over time.  
+
+**Key benefits of using SNN in this project:**
+
+- Noise-resistant decision making through temporal evidence accumulation  
+- Event-driven processing that reacts only when needed  
+- Reduced false positives compared to fixed global thresholds  
+- More stable decisions for borderline anomaly scores  
+- Biologically inspired and potentially more energy-efficient
+
+These properties make SNNs well suited for industrial quality inspection, where decision reliability is critical.  
+
+---
+
+## 🧩 Role of the SNN in the System
+
+In the proposed pipeline, the SNN is used as the final decision layer on top of a deep visual anomaly detector:
+
+1. The visual inspection backbone produces an anomaly confidence score based on feature similarity between test images and learned normal patterns.  
+2. This scalar anomaly score is fed into the SNN as input current over time.  
+3. The SNN integrates evidence in its membrane potential and fires a spike only when the accumulated evidence exceeds a threshold.  
+4. A spike indicates a **DEFECTIVE** decision, while absence of a spike corresponds to **GOOD** or optionally **UNCERTAIN**.
+
+By using temporal integration instead of a single fixed cutoff, the SNN greatly reduces false alarms caused by noise or minor variations.  
+
+---
+
+## 🗂 Dataset
+
+**MVTec Industrial Defect Detection Dataset**
+
+- Real industrial products from multiple categories  
+- Contains both defective and normal samples  
+- Includes different defect types such as scratches, contamination, missing parts, and structural anomalies  
+- Widely used benchmark for research in industrial anomaly detection  
+
+The model primarily learns the distribution of normal samples and detects deviations from this distribution as potential defects.  
+
+---
+
+## ⚙️ System Workflow
+
+1. **Image Preprocessing**  
+   - Resize and normalize input images to the required resolution  
+   - Apply dataset-specific transformations for stable inference  
+
+2. **Deep Feature Extraction**  
+   - Use a CLIP-based or similar visual backbone to encode the image into feature representations  
+
+3. **Local Anomaly Heatmap Generation**  
+   - Compute similarity between image patches and learned prompts or prototypes  
+   - Aggregate patch-wise anomaly scores into a spatial heatmap highlighting suspicious regions  
+
+4. **Anomaly Score Computation**  
+   - Combine global similarity scores and heatmap statistics into a single anomaly confidence value  
+
+5. **SNN-Based Decision Making (Final Stage)**  
+   - Feed the anomaly confidence into the SNN decision layer  
+   - Integrate evidence over time and fire a spike when the membrane potential crosses the threshold  
+   - Output a discrete decision: **GOOD** / **DEFECTIVE** (and optionally **UNCERTAIN**)  
+
+6. **Defect Visualization**  
+   - Overlay the anomaly heatmap on the original image to visually highlight defect locations  
+   - Display the numerical anomaly score and SNN-based decision on the web UI  
+
+---
+
+## 🚀 How to Run the Project
+
+### Prerequisites
+
+- Python 3.8 or higher  
+- Virtual environment (recommended)  
+- GPU with CUDA support (optional but helpful)  
+- Required libraries installed from `requirements.txt`  
+
+### Setup
+
+### Run the Web Interface
+- python newui.py
 
 
-## Updates
+After launching, open the printed local URL in your browser (for example `http://127.0.0.1:7860`).  
 
-- **04.13.2025**: We fixed the bug of identical local outputs from multiple intermediate feature maps. We updated the illustration of local features, as raised in issue 18, and the adaptation of the text encoder, as discussed in issue 75, in the new arXiv version (**These updates do not affect the performance of AnomalyCLIP**). We thank the community, especially Jonah Weiss and fangfangzk, for their efforts in improving AnomalyCLIP.
-- **03.19.2024**: Code has been released !!!
-- **08.08.2024**: Update the code for testing one image.
+You can then:
 
-## Blogs
+- Upload industrial product images  
+- View generated anomaly heatmaps  
+- See the SNN-based decision (**GOOD / DEFECTIVE**)  
+- Inspect the anomaly confidence score used for decision making  
 
-- [Fine-tuning AnomalyCLIP on medical data --Shubham Anand](https://learnopencv.com/fine-tuning-anomalyclip-medical-anomaly-clip/)
+---
 
-## Introduction 
-Zero-shot anomaly detection (ZSAD) requires detection models trained using auxiliary data to detect anomalies without any training sample in a target dataset. It is a crucial task when training data is not accessible due to various concerns, e.g., data privacy, yet it is challenging since the models need to generalize to anomalies across different domains where the appearance of foreground objects, abnormal regions, and background features, such as defects/tumors on different products/organs, can vary significantly. Recently large pre-trained vision-language models (VLMs), such as CLIP,
-have demonstrated strong zero-shot recognition ability in various vision tasks, including anomaly detection. However, their ZSAD performance is weak since the VLMs focus more on modeling the class semantics of the foreground objects rather than the abnormality/normality in the images.
-In this paper we introduce a novel approach, namely AnomalyCLIP, to adapt CLIP for accurate ZSAD across different domains. The key insight of AnomalyCLIP is to learn object-agnostic text prompts that capture generic normality and abnormality in an image regardless of its foreground objects. This allows our model to focus on the abnormal image regions rather than the object semantics, enabling generalized normality and abnormality recognition on diverse types of objects. Large-scale experiments on 17 real-world anomaly detection datasets show that AnomalyCLIP achieves superior zero-shot performance of detecting and segmenting anomalies in datasets of highly diverse class semantics from various defect inspection and medical imaging domains. All experiments are conducted in PyTorch-2.0.0 with a single NVIDIA RTX 3090 24GB. 
+## ⭐ Advantages of This Approach
 
-## Overview of AnomalyCLIP
-![overview](https://github.com/zqhang/AnomalyCLIP/blob/main/assets/overview.png)
+- Bio-inspired decision layer using Spiking Neural Networks  
+- Reduced false positives compared to static thresholding  
+- Stable and consistent defect decisions  
+- Suitable for real-time industrial inspection pipelines  
+- Strong academic and research relevance in explainable anomaly detection  
 
+---
 
-## Analysis of different text prompt templates
-![analysis](./assets/analysis.png) 
+## 🏭 Potential Applications
 
+- Manufacturing quality inspection  
+- Smart factory automation  
+- Visual defect detection systems  
+- Industrial AI-based monitoring and predictive maintenance  
 
-## How to Run
-### Prepare your dataset
-Download the dataset below:
+---
 
-* Industrial Domain:
-[MVTec](https://www.mvtec.com/company/research/datasets/mvtec-ad), [VisA](https://github.com/amazon-science/spot-diff), [MPDD](https://github.com/stepanje/MPDD), [BTAD](http://avires.dimi.uniud.it/papers/btad/btad.zip), [SDD](https://www.vicos.si/resources/kolektorsdd/), [DAGM](https://www.kaggle.com/datasets/mhskjelvareid/dagm-2007-competition-dataset-optical-inspection), [DTD-Synthetic](https://drive.google.com/drive/folders/10OyPzvI3H6llCZBxKxFlKWt1Pw1tkMK1)
+## 👩‍🎓 Author
 
-* Medical Domain:
-[HeadCT](https://drive.google.com/file/d/1lSAUkgZXUFwTqyexS8km4ZZ3hW89i5aS/view?usp=sharing), [BrainMRI](https://www.kaggle.com/datasets/navoneel/brain-mri-images-for-brain-tumor-detection), [Br35H](https://www.kaggle.com/datasets/ahmedhamada0/brain-tumor-detection), [COVID-19](https://www.kaggle.com/datasets/tawsifurrahman/covid19-radiography-database), [ISIC](https://drive.google.com/file/d/1UeuKgF1QYfT1jTlYHjxKB3tRjrFHfFDR/view?usp=sharing), [CVC-ColonDB](https://figshare.com/articles/figure/Polyp_DataSet_zip/21221579), [CVC-ClinicDB](https://figshare.com/articles/figure/Polyp_DataSet_zip/21221579), [Kvasir](https://figshare.com/articles/figure/Polyp_DataSet_zip/21221579), [Endo](https://drive.google.com/file/d/1LNpLkv5ZlEUzr_RPN5rdOHaqk0SkZa3m/view), [TN3K](https://github.com/haifangong/TRFE-Net-for-thyroid-nodule-segmentation?tab=readme-ov-file).
-
-* Google Drive link (frequently requested dataset): [SDD](https://drive.google.com/drive/folders/1oqaxUZYi44jlLT4WtT6D5T6onPTNZXsu?usp=drive_link), [Br35H](https://drive.google.com/file/d/1l9XODMBm4X23K70LtpxAxgoaBbNzr4Nc/view?usp=drive_link), [COVID-19](https://drive.google.com/file/d/1ECwI8DJmhEtcVHatxCAdFqnSmXs35WFL/view?usp=drive_link)
-### Generate the dataset JSON
-Take MVTec AD for example (With multiple anomaly categories)
-
-Structure of MVTec Folder:
-```
-mvtec/
-│
-├── meta.json
-│
-├── bottle/
-│   ├── ground_truth/
-│   │   ├── broken_large/
-│   │   │   └── 000_mask.png
-|   |   |   └── ...
-│   │   └── ...
-│   └── test/
-│       ├── broken_large/
-│       │   └── 000.png
-|       |   └── ...
-│       └── ...
-│   
-└── ...
-```
-
-```bash
-cd generate_dataset_json
-python mvtec.py
-```
-
-Take SDD for example (With single anomaly category)
-
-Structure of SDD Folder:
-```
-SDD/
-│
-├── electrical_commutators/
-│   └── test/
-│       ├── defect/
-│       │   └── kos01_Part5_0.png
-|       |   └── ...
-│       └── good/
-│           └── kos01_Part0_0.png
-│           └── ...  
-│
-└── meta.json
-```
-
-```bash
-cd generate_dataset_json
-python SDD.py
-```
-Select the corresponding script and run it (we provide all scripts for datasets that AnomalyCLIP reported). The generated JSON stores all the information that AnomalyCLIP needs. 
-
-### Custom dataset (optional)
-1. Create a new JSON script in fold [generate_dataset_json](https://github.com/zqhang/AnomalyCLIP/tree/main/generate_dataset_json) according to the fold structure of your own datasets.
-2. Add the related info of your dataset (i.e., dataset name and class names) in script [dataset\.py](https://github.com/zqhang/AnomalyCLIP/blob/main/dataset.py)
-
-### Run AnomalyCLIP
-* Quick start (use the pre-trained weights)
-```bash
-bash test.sh
-```
-  
-* Train your own weights
-```bash
-bash train.sh
-```
-
-
-## Main results (We test all datasets by training once on MVTec AD. For MVTec AD, AnomalyCLIP is trained on VisA.)
-
-### Industrial dataset
-![industrial](./assets/Industrial.png) 
-
-
-### Medical dataset
-![medical](./assets/medical.png) 
-
-
-## Visualization
-
-![hazelnut](./assets/hazelnut.png) 
-
-![capusle](./assets/capusle.png) 
-
-![skin](./assets/skin.png) 
-
-![brain](./assets/brain.png) 
-
-
-## We provide the reproduction of WinCLIP [here](https://github.com/zqhang/WinCLIP-pytorch)
-
-
-* We thank for the code repository: [open_clip](https://github.com/mlfoundations/open_clip), [DualCoOp](https://github.com/sunxm2357/DualCoOp), [CLIP_Surgery](https://github.com/xmed-lab/CLIP_Surgery), and [VAND](https://github.com/ByChelsea/VAND-APRIL-GAN/tree/master).
-
-## BibTex Citation
-
-If you find this paper and repository useful, please cite our paper.
-
-```
-@inproceedings{zhou2023anomalyclip,
-  title={AnomalyCLIP: Object-agnostic Prompt Learning for Zero-shot Anomaly Detection},
-  author={Zhou, Qihang and Pang, Guansong and Tian, Yu and He, Shibo and Chen, Jiming},
-  booktitle={The Twelfth International Conference on Learning Representations},
-  year={2023}
-}
-```
+**Name:** Akshaya J  
+**Department:** Computer Science and Engineering  
+**Project Type:** Final Year Project  
