@@ -66,6 +66,10 @@ class AnomalyCLIPInference:
         self.prompt_learner = None
         self.text_features = None
         self.preprocess = None
+        # parameters for combined scoring and adaptive thresholding
+        self.alpha = 0.5  # weight for text_prob vs heatmap_stat
+        self.k_ratio = 0.005
+        self.adaptive_threshold = ANOMALY_THRESHOLD_DEFAULT
         self._load_model()
 
         self.snn_decision = SNNDecision(threshold=0.15)
@@ -102,17 +106,111 @@ class AnomalyCLIPInference:
             self.prompt_learner = prompt_learner
             self.text_features = text_features
             self.preprocess = preprocess
+            # compute adaptive threshold from GOOD images in a background thread (may take time)
+            try:
+                import threading
+                t = threading.Thread(target=self._compute_adaptive_threshold, kwargs={}, daemon=True)
+                t.start()
+            except Exception:
+                # keep default if computation fails
+                self.adaptive_threshold = ANOMALY_THRESHOLD_DEFAULT
         except Exception:
             # keep it silent here; Gradio will present errors
             self.model = None
+
+    def _compute_adaptive_threshold(self, data_root=os.path.join("data", "mvtec"), k_ratio=None, alpha=None, percentile=99):
+        """
+        Compute an adaptive threshold using GOOD images found under data_root/*/train.
+        This computes image_score = alpha*text_prob + (1-alpha)*heatmap_stat for GOOD images
+        and returns the given percentile (e.g., 99th) to reduce false positives.
+        """
+        if k_ratio is None:
+            k_ratio = self.k_ratio
+        if alpha is None:
+            alpha = self.alpha
+
+        # guard: require model and preprocess
+        if not (self.model and self.preprocess):
+            self.adaptive_threshold = ANOMALY_THRESHOLD_DEFAULT
+            return
+
+        scores = []
+        # walk categories under data_root
+        if not os.path.isdir(data_root):
+            self.adaptive_threshold = ANOMALY_THRESHOLD_DEFAULT
+            return
+
+        for category in sorted(os.listdir(data_root)):
+            cat_train = os.path.join(data_root, category, 'train')
+            if not os.path.isdir(cat_train):
+                continue
+            for root, _, files in os.walk(cat_train):
+                for f in files:
+                    if not f.lower().endswith(('.png', '.jpg', '.jpeg', '.bmp')):
+                        continue
+                    p = os.path.join(root, f)
+                    try:
+                        pil = Image.open(p).convert('RGB')
+                        img_t = self.preprocess(pil).reshape(1, 3, IMAGE_SIZE, IMAGE_SIZE).to(self.device)
+                        with torch.no_grad():
+                            image_features, patch_features = self.model.encode_image(img_t, FEATURES_LIST, DPAM_layer=20)
+                            image_features = image_features / image_features.norm(dim=-1, keepdim=True)
+                            text_probs = image_features @ self.text_features.permute(0, 2, 1)
+                            text_probs = (text_probs / 0.07).softmax(-1)
+                            text_prob = float(text_probs[:, 0, 1].detach().cpu().numpy().ravel()[0])
+                            # build anomaly map
+                            anomaly_map_list = []
+                            for idx, patch_feature in enumerate(patch_features):
+                                if idx >= FEATURE_MAP_LAYER[0]:
+                                    patch_feature = patch_feature / patch_feature.norm(dim=-1, keepdim=True)
+                                    similarity, _ = AnomalyCLIP_lib.compute_similarity(patch_feature, self.text_features[0])
+                                    similarity_map = AnomalyCLIP_lib.get_similarity_map(similarity[:, 1:, :], IMAGE_SIZE)
+                                    anomaly_map = (similarity_map[..., 1] + 1 - similarity_map[..., 0]) / 2.0
+                                    anomaly_map_list.append(anomaly_map)
+                            if len(anomaly_map_list) == 0:
+                                continue
+                            anomaly_map = torch.stack(anomaly_map_list).sum(dim=0)
+                            anomaly_map = torch.stack([
+                                torch.from_numpy(gaussian_filter(i, sigma=SIGMA))
+                                for i in anomaly_map.detach().cpu()
+                            ], dim=0)
+                            heatmap_np = anomaly_map.detach().cpu().numpy()
+                            heatmap_stat = topk_mean_map(heatmap_np, k_ratio=k_ratio)
+                            image_score = alpha * text_prob + (1.0 - alpha) * heatmap_stat
+                            scores.append(image_score)
+                    except Exception:
+                        continue
+        if len(scores) == 0:
+            self.adaptive_threshold = ANOMALY_THRESHOLD_DEFAULT
+        else:
+            try:
+                import numpy as _np
+                self.adaptive_threshold = float(_np.percentile(_np.array(scores), percentile))
+            except Exception:
+                self.adaptive_threshold = ANOMALY_THRESHOLD_DEFAULT
 
     def is_ready(self):
         return self.model is not None
 
     def infer(self, pil_image, threshold=ANOMALY_THRESHOLD_DEFAULT):
         # Returns: status(str), score(float), heatmap(PIL), overlay(PIL)
+        # This method delegates to infer_full for compatibility
+        res = self.infer_full(pil_image, threshold=threshold, alpha=self.alpha, fast=False)
+        if res is None:
+            return "ERROR during inference: unknown failure", None, None, None
+        status, score, heatmap_img, overlay_img, _, _ = res
+        return status, float(score), heatmap_img, overlay_img
+
+    def infer_full(self, pil_image, threshold=ANOMALY_THRESHOLD_DEFAULT, alpha=None, fast=False):
+        """
+        Extended inference that returns debug values: (status, score, heatmap_img, overlay_img, text_prob, heatmap_stat)
+        Set fast=True to use a cheaper approximation (fewer feature maps and lighter smoothing).
+        """
+        if alpha is None:
+            alpha = self.alpha
+
         if not self.is_ready():
-            return "ERROR: checkpoint not found or model failed to load.", None, None, None
+            return ("ERROR: checkpoint not found or model failed to load.", None, None, None, None, None)
 
         try:
             device = self.device
@@ -131,7 +229,10 @@ class AnomalyCLIPInference:
 
                 text_probs = image_features @ text_features.permute(0, 2, 1)
                 text_probs = (text_probs / 0.07).softmax(-1)
-                text_probs = text_probs[:, 0, 1]
+                # text_prob global evidence
+                text_prob = float(text_probs[:, 0, 1].detach().cpu().numpy().ravel()[0])
+
+                # build anomaly maps
                 anomaly_map_list = []
                 for idx, patch_feature in enumerate(patch_features):
                     if idx >= FEATURE_MAP_LAYER[0]:
@@ -141,45 +242,57 @@ class AnomalyCLIPInference:
                         anomaly_map = (similarity_map[..., 1] + 1 - similarity_map[..., 0]) / 2.0
                         anomaly_map_list.append(anomaly_map)
 
-                #anomaly_map = torch.stack(anomaly_map_list).sum(dim=0)
-                #anomaly_map = torch.stack([torch.from_numpy(gaussian_filter(i, sigma=SIGMA)) for i in anomaly_map.detach().cpu()], dim=0)
+                if len(anomaly_map_list) == 0:
+                    return ("ERROR: no anomaly maps produced", None, None, None, text_prob, None)
 
-                anomaly_map = torch.stack(anomaly_map_list).sum(dim=0)
+                # fast mode: use only the last map to reduce compute
+                if fast:
+                    selected_maps = [anomaly_map_list[-1]]
+                    sigma = max(1, SIGMA // 2)
+                else:
+                    selected_maps = anomaly_map_list
+                    sigma = SIGMA
+
+                anomaly_map = torch.stack(selected_maps).sum(dim=0)
                 anomaly_map = torch.stack([
-                    torch.from_numpy(gaussian_filter(i, sigma=SIGMA))
+                    torch.from_numpy(gaussian_filter(i, sigma=sigma))
                     for i in anomaly_map.detach().cpu()
                 ], dim=0)
 
-                # ===============================
-                # 🔥 SNN-INSPIRED HEATMAP FILTER
-                # ===============================
+                # filter low responses
                 mean_val = anomaly_map.mean()
                 std_val = anomaly_map.std()
-
                 anomaly_map[anomaly_map < (mean_val + 1.5 * std_val)] = 0
 
+                # compute heatmap statistic from normalized map (align scales)
+                heatmap_np = anomaly_map.detach().cpu().numpy()
+                # reduce to HxW and normalize to [0,1]
+                if heatmap_np.ndim == 3:
+                    heatmap_sum = heatmap_np.sum(axis=0)
+                else:
+                    heatmap_sum = heatmap_np
+                heatmap_norm = normalize(heatmap_sum)
+                heatmap_stat = topk_mean_map(heatmap_norm, k_ratio=self.k_ratio)
 
-                # anomaly score (image-level)
-                score = float(text_probs.detach().cpu().numpy().ravel()[0])
+                # combined score
+                image_score = alpha * text_prob + (1.0 - alpha) * float(heatmap_stat)
+                score = float(image_score)
 
             # prepare heatmap and overlay images (no file saving)
             heatmap_img = _make_heatmap_image(anomaly_map.detach().cpu().numpy(), IMAGE_SIZE)
             overlay_img = _make_overlay(pil_image, anomaly_map.detach().cpu().numpy(), IMAGE_SIZE)
 
-            #status = "DEFECTIVE" if score > threshold else "GOOD"
-            # -------- SNN-based decision --------
+            # SNN-based decision uses combined score
             self.snn_decision.reset()
-
             input_current = max(0.0, score - threshold)
             spike = self.snn_decision.step(input_current)
-
             status = "DEFECTIVE" if spike == 1 else "GOOD"
 
-            return status, float(score), heatmap_img, overlay_img
+            return status, float(score), heatmap_img, overlay_img, float(text_prob), float(heatmap_stat)
 
         except Exception as e:
             tb = traceback.format_exc()
-            return f"ERROR during inference: {str(e)}\n{tb}", None, None, None
+            return (f"ERROR during inference: {str(e)}\n{tb}", None, None, None, None, None)
 
 
 def _make_heatmap_array(anomaly_map_np, img_size):
@@ -209,6 +322,19 @@ def _make_overlay(original_pil, anomaly_map_np, img_size, alpha=0.5):
     heat_arr = np.asarray(heatmap, dtype=float)
     blended = (alpha * orig_arr + (1 - alpha) * heat_arr).astype(np.uint8)
     return Image.fromarray(blended)
+
+
+def topk_mean_map(anomaly_map_np, k_ratio=0.005):
+    """
+    Compute top-k mean of the anomaly map. anomaly_map_np can be (n, H, W) or (H, W).
+    """
+    arr = anomaly_map_np
+    if arr.ndim == 3:
+        arr = arr.sum(axis=0)
+    flat = arr.flatten()
+    k = max(1, int(len(flat) * k_ratio))
+    flat_sorted = np.sort(flat)
+    return float(flat_sorted[-k:].mean())
 
 
 # ----------------------------------------------------------------------------
@@ -295,7 +421,9 @@ def main():
             with gr.Column(scale=1, min_width=300):
                 with gr.Group(elem_classes="card controls"):
                     gr.Markdown("**Controls**")
-                    threshold = gr.Slider(minimum=0.0, maximum=1.0, value=ANOMALY_THRESHOLD_DEFAULT, label=None)
+                    threshold = gr.Slider(minimum=0.0, maximum=1.0, value=(MODEL.adaptive_threshold if hasattr(MODEL, 'adaptive_threshold') else ANOMALY_THRESHOLD_DEFAULT), label=None)
+                    alpha_ctrl = gr.Slider(minimum=0.0, maximum=1.0, value=MODEL.alpha if hasattr(MODEL, 'alpha') else 0.5, label="Alpha (global vs local)")
+                    fast_mode = gr.Checkbox(label="Fast mode (approximate, faster)", value=False)
                     run_btn = gr.Button("Run Detection")
                     # keep original returned image hidden to satisfy backend outputs
                     orig_out = gr.Image(visible=False)
@@ -308,6 +436,9 @@ def main():
                             with gr.Group(elem_classes="card decision-card"):
                                 status_out = gr.HTML("<div class='decision'>-</div>")
                                 score_out = gr.HTML("<div class='score'>Anomaly score: -</div>")
+                                # debug small fields
+                                text_prob_out = gr.HTML("<div style='font-size:0.9rem;color:#cfeff3'>text_prob: -</div>")
+                                heatmap_stat_out = gr.HTML("<div style='font-size:0.9rem;color:#cfeff3'>heatmap_stat: -</div>")
 
         # Footer
         with gr.Row():
@@ -323,23 +454,42 @@ def main():
                     """)
 
         # UI wrapper to format outputs without touching backend logic
-        def ui_run(image, threshold_val):
-            status, score_text, heatmap_img, overlay_img, orig_img = run_detection(image, threshold_val)
-            # format status HTML with color classes
-            if isinstance(status, str) and status.startswith("ERROR"):
-                status_html = f"<div class='decision' style='color:#ffb86b'>{status}</div>"
-                score_html = "<div class='score'></div>"
-            else:
-                cls = 'good' if status == 'GOOD' else 'defective'
-                status_html = f"<div class='decision {cls}'>{status}</div>"
-                score_html = f"<div class='score'>Anomaly score: {score_text}</div>"
+        def ui_run(image, threshold_val, alpha_val, fast_flag):
+            try:
+                # call extended inference
+                res = MODEL.infer_full(image, threshold=threshold_val, alpha=alpha_val, fast=fast_flag)
+                if res is None:
+                    raise RuntimeError("infer_full returned None")
+                status, score_val, heatmap_img, overlay_img, text_prob_val, heatmap_stat_val = res
 
-            return status_html, score_html, heatmap_img, overlay_img, orig_img
+                if isinstance(status, str) and status.startswith("ERROR"):
+                    status_html = f"<div class='decision' style='color:#ffb86b'>{status}</div>"
+                    score_html = "<div class='score'></div>"
+                else:
+                    cls = 'good' if status == 'GOOD' else 'defective'
+                    status_html = f"<div class='decision {cls}'>{status}</div>"
+                    score_html = f"<div class='score'>Anomaly score: {score_val:.4f}</div>"
+
+                text_prob_html = f"<div style='font-size:0.9rem;color:#cfeff3'>text_prob: {text_prob_val:.4f}</div>" if text_prob_val is not None else ""
+                heatmap_stat_html = f"<div style='font-size:0.9rem;color:#cfeff3'>heatmap_stat: {heatmap_stat_val:.4f}</div>" if heatmap_stat_val is not None else ""
+
+                return status_html, score_html, heatmap_img, overlay_img, None, text_prob_html, heatmap_stat_html
+            except Exception as e:
+                tb = traceback.format_exc()
+                status_html = f"<div class='decision' style='color:#ffb86b'>ERROR</div>"
+                score_html = f"<div class='score'>Error: {str(e)}</div>"
+                return status_html, score_html, None, None, None, "", ""
 
         # Wire the button: outputs map to our UI components (keep orig_out hidden)
-        run_btn.click(fn=ui_run, inputs=[inp, threshold], outputs=[status_out, score_out, heatmap_out, overlay_out, orig_out])
+        run_btn.click(fn=ui_run, inputs=[inp, threshold, alpha_ctrl, fast_mode], outputs=[status_out, score_out, heatmap_out, overlay_out, orig_out, text_prob_out, heatmap_stat_out])
 
-    demo.launch(css=css)
+    # enable queuing to make requests robust, then launch
+    try:
+        demo.queue()
+    except Exception:
+        pass
+
+    demo.launch(css=css, server_name="127.0.0.1", server_port=7861, share=False)
 
 
 if __name__ == '__main__':
